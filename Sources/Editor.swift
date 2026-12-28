@@ -63,7 +63,7 @@ struct Editor:View {
     var body: some View {
         VStack(alignment:.leading,spacing:18) {
             HStack(spacing:17) {
-                WorkIcon(item:work,size:57,hasBadge:false)
+                WorkIcon(item:work,size:57,hasBadge:false,allowNetwork:false)
                 VStack(alignment:.leading, spacing:4) {
                     Text(editing ? "编辑作品" : "添加作品").font(.system(size:21,weight:.bold))
                     Text("只保存入口，原文件留在原处。").font(.callout).foregroundStyle(.secondary)
@@ -120,6 +120,10 @@ struct Editor:View {
             if customIcon {
                 DisclosureGroup("自定图标",isExpanded:$customizing) {
                     VStack(alignment:.leading,spacing:8) {
+                        if work.webURL != nil {
+                            Button("使用网站图标",systemImage:"globe") { work.glyph = "" }
+                                .disabled(work.glyph.isEmpty)
+                        }
                         HStack(spacing:12) {
                             ForEach(palettes.indices,id:\.self) { i in
                                 Button { work.tint=i } label: {

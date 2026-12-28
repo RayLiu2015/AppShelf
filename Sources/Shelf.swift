@@ -2,9 +2,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Dialog: Identifiable {
-    case work(Work), group(String?)
+    case work(Work), group(String?), discovery
     var id: String {
-        switch self { case .work(let w): w.id.uuidString; case .group(let g): "group-" + (g ?? "") }
+        switch self { case .discovery: "discovery"; case .work(let w): w.id.uuidString; case .group(let g): "group-" + (g ?? "") }
     }
 }
 @MainActor
@@ -19,6 +19,10 @@ final class Shelf: ObservableObject {
     @Published var missing: Set<UUID> = []
     @Published var focusSearch = false
     @Published var cursor: UUID?
+    @Published var scanning = false
+    @Published var scanMessage = ""
+    @Published var scanIssues: [String] = []
+    private var lastScan = Date.distantPast
     let file: LibraryFile
     private let discoveryRoot: URL
     init(file: LibraryFile = .live, discoveryRoot: URL = home.appendingPathComponent("Developer")) {
@@ -28,11 +32,54 @@ final class Shelf: ObservableObject {
         catch { damaged = "未能读取本机资料库。为保护原文件，已暂停写入。\n" + error.localizedDescription }
     }
     func refresh() {
-        found = library.discover(in:discoveryRoot)
-        missing = Set(library.items.filter { $0.isLocal && (try? Target.resolve($0.target)) == nil }.map(\.id))
+        if file.file == LibraryFile.live.file {
+            found = library.suggestions
+            scan()
+        } else {
+            found = library.discover(in:discoveryRoot)
+        }
+        updateMissing()
+    }
+    private func updateMissing() {
+        missing = Set(library.items.filter { !library.hidesLocalPage($0) && $0.isLocal && (try? $0.resolved($0.target)) == nil }.map(\.id))
+    }
+    func scan(force: Bool = false) {
+        let options = library.preferences
+        guard file.file == LibraryFile.live.file, damaged == nil, !scanning,
+              force || (options.enabled && Date().timeIntervalSince(lastScan) > 12) else { return }
+        scanning = true
+        Task {
+            defer { scanning = false; lastScan = Date() }
+            do {
+                let input = try JSONEncoder().encode(options)
+                let report:ScanReport = try await TaskBridge.request(["discover"],input:input)
+                guard library.preferences == options else { return }
+                var count = 0
+                try update { count = $0.incorporate(report) }
+                found = library.suggestions
+                updateMissing()
+                scanIssues = report.issues
+                scanMessage = "识别到 \(report.entries.count) 件 · 本次新增 \(count) 件"
+            } catch {
+                scanIssues = [error.localizedDescription]
+                scanMessage = "扫描未完成，已保留原资料库"
+            }
+        }
+    }
+    func contains(_ item:Work) -> Bool { library.items.contains { $0.id == item.id } }
+    func ignore(_ item:Work) {
+        guard confirm("忽略「\(item.name)」？","从资料库移除入口并停止自动收录，可在发现设置中恢复。原文件会保留。","忽略") else { return }
+        perform { $0.exclude(item) }
     }
     func entries(_ filter:Scope? = nil) -> [Work] {
-        library.filter(filter ?? scope, filter == nil ? query : "", found:found)
+        let section = filter ?? scope
+        if section == .discover {
+            let auto = library.items.filter { $0.discovery != nil && !$0.archived }.sorted {
+                ($0.discovery?.modified ?? 0) > ($1.discovery?.modified ?? 0)
+            }
+            return library.filter(.discover,filter == nil ? query : "",found:auto + found)
+        }
+        return library.filter(section,filter == nil ? query : "")
     }
     func show(_ next:Scope) {
         query = ""; cursor = nil; scope = next
@@ -89,7 +136,7 @@ final class Shelf: ObservableObject {
     }
     func forget(_ item:Work) {
         guard confirm("从应用架移除「\(item.name)」？","只移除入口和打开记录，保留原文件与网页。","移除入口",destructive:true) else { return }
-        perform { $0.items.removeAll { $0.id == item.id } }
+        perform { $0.exclude(item) }
         refresh()
     }
     func removeGroup(_ name:String) {
@@ -109,11 +156,16 @@ final class Shelf: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
     func launch(_ item:Work, shortcut:Shortcut? = nil) {
-        if scope == .discover { dialog = .work(item); return }
+        if scope == .discover && !contains(item) { dialog = .work(item); return }
         if item.archived { change(item){ $0.archived = false }; return }
         let target = shortcut?.target ?? item.target
         do {
-            let url = try Target.resolve(target)
+            let url = try item.resolved(target)
+            if item.isProjectOnly && target == item.target {
+                project(target)
+                if error == nil { record(item) }
+                return
+            }
             if url.isFileURL && url.pathExtension.lowercased() == "app" {
                 let config = NSWorkspace.OpenConfiguration()
                 config.createsNewApplicationInstance = false
@@ -144,7 +196,7 @@ struct WorkMenu:View {
     @EnvironmentObject var shelf:Shelf
     var item:Work
     var body:some View {
-        if shelf.scope == .discover {
+        if shelf.scope == .discover && !shelf.contains(item) {
             Button("添加到应用架…") { shelf.dialog = .work(item) }
         } else if item.archived {
             Button("恢复到资料库") { shelf.change(item){ $0.archived = false } }
@@ -185,8 +237,11 @@ struct WorkMenu:View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(item.isLocal ? local(item.target).path : item.target, forType:.string)
         }
-        if !item.archived && shelf.scope != .discover {
+        if !item.archived && shelf.contains(item) {
             Divider()
+            if item.discovery != nil {
+                Button("忽略此作品…",systemImage:"eye.slash") { shelf.ignore(item) }
+            }
             Button("归档",systemImage:"archivebox") { shelf.change(item) { $0.archived = true } }
         }
     }

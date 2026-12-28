@@ -1,0 +1,13 @@
+#!/bin/sh
+# Finder and the scheduler can have different, minimal search paths.
+set -eu
+for python in /opt/homebrew/bin/python3 /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3 /usr/bin/python3; do
+    if [ -x "$python" ] && "$python" -I -B -c 'import tomllib' 2>/dev/null; then
+        if [ "${1:-}" = "discover" ]; then
+            exec "$python" -I -B "$(dirname "$0")/discover.py"
+        fi
+        exec "$python" -I -B "$(dirname "$0")/task_bridge.py" "$@"
+    fi
+done
+echo '定时任务需要 Python 3.11 或更新版本。请安装 python.org 或 Homebrew 版本。' >&2
+exit 1

@@ -27,5 +27,5 @@ app.run()
 SWIFT
 swiftc "$tmp/main.swift" -o "$tmp/Probe.app/Contents/MacOS/Probe"
 codesign --force --sign - "$tmp/Probe.app"
-swiftc Sources/Library.swift Sources/Shelf.swift Tests/Launch.swift -o "$tmp/runner"
+swiftc Sources/Library.swift Sources/Discovery.swift Sources/Shelf.swift Sources/TaskStore.swift Tests/Launch.swift -o "$tmp/runner"
 "$tmp/runner" "$tmp"

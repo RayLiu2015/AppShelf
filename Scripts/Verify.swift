@@ -7,11 +7,11 @@ import Foundation
         guard fm.fileExists(atPath:LibraryFile.live.file.path) else { throw ShelfError("还没有资料库") }
         let catalog = try LibraryFile.live.read()
         var handled=0, unavailable=0
-        for work in catalog.items where !work.archived {
+        for work in catalog.filter(.all) {
             for address in [work.target] + work.extras.map(\.target) {
                 do {
-                    let url = try Target.resolve(address)
-                    if url.pathExtension != "app" || !url.isFileURL {
+                    let url = try work.resolved(address)
+                    if !work.isProjectOnly && (url.pathExtension != "app" || !url.isFileURL) {
                         guard NSWorkspace.shared.urlForApplication(toOpen:url) != nil else { throw ShelfError("没有默认打开方式") }
                     }
                     handled += 1

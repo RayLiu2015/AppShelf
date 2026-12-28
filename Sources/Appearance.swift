@@ -41,6 +41,8 @@ struct WorkIcon: View {
     let item: Work
     var size: CGFloat
     var hasBadge = true
+    var allowNetwork = true
+    @State private var logo: (key:WebsiteIcon,image:NSImage)?
     private var isApp: Bool { item.isLocal && item.target.lowercased().hasSuffix(".app") }
     private var image: NSImage? {
         let path = item.image.isEmpty ? (isApp ? item.target : "") : item.image
@@ -58,6 +60,8 @@ struct WorkIcon: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius:size*0.236,style:.continuous)
         let colors = palettes.indices.contains(item.tint) ? palettes[item.tint] : palettes[0]
+        let key = WebsiteIcon(item)
+        let icon = logo?.key == key ? logo?.image : nil
         ZStack {
             if let image {
                 if isApp && item.image.isEmpty {
@@ -66,6 +70,11 @@ struct WorkIcon: View {
                     Image(nsImage:image).resizable().interpolation(.high).scaledToFill().frame(width:size,height:size).clipShape(shape)
                         .overlay(shape.strokeBorder(.white.opacity(0.28),lineWidth:1))
                 }
+            } else if let icon {
+                shape.fill(.white)
+                    .overlay(Image(nsImage:icon).resizable().interpolation(.high).scaledToFit())
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(.black.opacity(0.07),lineWidth:0.75))
             } else {
                 shape.fill(LinearGradient(colors:colors.map { Color(hex:$0) }, startPoint:.topLeading,endPoint:.bottomTrailing))
                     .overlay(shape.strokeBorder(.white.opacity(0.34),lineWidth:1.1))
@@ -76,7 +85,7 @@ struct WorkIcon: View {
         }.frame(width:size,height:size)
         .shadow(color:Color(hex:0x182b4d).opacity(isApp ? 0.09 : 0.21),radius:size*0.07,y:size*0.045)
         .overlay(alignment:.bottomTrailing) {
-            if hasBadge && item.webURL != nil {
+            if hasBadge && item.webURL != nil && icon == nil {
                 Image(systemName:"safari.fill").resizable().scaledToFit().symbolRenderingMode(.palette)
                     .foregroundStyle(.white,Color(hex:0x2f89fa)).frame(width:size*0.26,height:size*0.26)
                     .background(Circle().fill(.white).padding(-1.4))
@@ -84,6 +93,12 @@ struct WorkIcon: View {
                     .offset(x:size*0.048,y:size*0.04)
             }
         }.accessibilityHidden(true)
+        .task(id:key) {
+            guard let key else { logo = nil; return }
+            guard let data = await WebsiteIcons.shared.load(key,network:allowNetwork),
+                  !Task.isCancelled, let image = NSImage(data:data) else { return }
+            logo = (key,image)
+        }
     }
 }
 

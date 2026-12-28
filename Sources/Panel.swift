@@ -97,6 +97,7 @@ struct NavigationRail: View {
                     row(.all)
                     row(.favorites)
                     row(.recent)
+                    row(.tasks)
                     section("类型")
                     ForEach(Kind.allCases) { row(.kind($0)) }
                     section("我的分组",plus:true)
@@ -136,7 +137,7 @@ struct Tile:View {
     var hint:String {
         switch shelf.scope {
         case .archived: "恢复"
-        case .discover: "添加"
+        case .discover: shelf.contains(item) ? "打开" : "添加"
         default: "打开"
         }
     }
@@ -161,7 +162,10 @@ struct Tile:View {
                             else if shelf.scope == .recent, let time=item.lastOpened {
                                 Text(time,style:.relative).foregroundStyle(.secondary).frame(width:142,alignment:.leading)
                             } else {
-                                Text(item.sourceLabel).truncationMode(.middle).foregroundStyle(.secondary).frame(width:142,alignment:.leading)
+                                VStack(alignment:.leading,spacing:3) {
+                                    Text(item.discovery?.attribution ?? item.sourceLabel).truncationMode(.tail)
+                                    if let date = item.discovery?.date { Text(date,style:.date).font(.caption) }
+                                }.foregroundStyle(.secondary).frame(width:142,alignment:.leading)
                             }
                         }.lineLimit(1).contentShape(Rectangle())
                     }.buttonStyle(.plain)
@@ -182,8 +186,10 @@ struct Tile:View {
                             Text(item.name).font(.system(size:14,weight:.medium)).lineLimit(1).truncationMode(.middle)
                             if shelf.missing.contains(item.id) {
                                 Text("入口失效").font(.caption).foregroundStyle(.red)
+                            } else if item.isProjectOnly {
+                                Text("网页工程 · 在访达中打开").font(.caption).foregroundStyle(.secondary)
                             } else if shelf.scope == .discover {
-                                Text(item.project.isEmpty ? item.sourceLabel : local(item.project).lastPathComponent)
+                                Text(item.discovery?.attribution ?? item.sourceLabel)
                                     .lineLimit(1).font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -209,7 +215,8 @@ struct Tile:View {
                 movement.finish(shelf)
             })
         .contextMenu { WorkMenu(item:item) }
-        .help(([hint + "「" + item.name + "」",item.note,item.target]).filter { !$0.isEmpty }.joined(separator:"\n"))
+        .help(([hint + "「" + item.name + "」",item.note,item.target,item.discovery?.attribution ?? "",
+                item.discovery?.date.formatted(date:.abbreviated,time:.shortened) ?? ""]).filter { !$0.isEmpty }.joined(separator:"\n"))
     }
 }
 
@@ -276,7 +283,9 @@ struct Panel:View {
     var empty:some View {
         VStack(spacing:12) {
             Image(systemName:shelf.query.isEmpty ? shelf.scope.icon : "magnifyingglass").font(.system(size:36,weight:.light)).foregroundStyle(.secondary)
-            if !shelf.query.isEmpty {
+            if shelf.scanning && shelf.query.isEmpty && [.all,.discover].contains(shelf.scope) {
+                ProgressView("正在自动收录本机作品…")
+            } else if !shelf.query.isEmpty {
                 Text("没有匹配的作品").font(.title3.bold())
                 Button("清除搜索") { shelf.query="" }
             } else {
@@ -294,9 +303,16 @@ struct Panel:View {
     @ViewBuilder var hintLine:some View {
         if shelf.scope == .discover {
             HStack {
-                Text("点按添加候选作品，也可扫描 Developer 下的本机应用和网页。").foregroundStyle(.secondary)
+                if shelf.scanning { ProgressView().controlSize(.small) }
+                Text(shelf.scanning ? "正在查找作品…" : (shelf.library.preferences.enabled ? shelf.scanMessage : "自动收录已关闭"))
+                    .foregroundStyle(.secondary).lineLimit(1)
+                if !shelf.scanIssues.isEmpty {
+                    Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        .help(shelf.scanIssues.joined(separator:"\n"))
+                }
                 Spacer()
-                Button("重新扫描",systemImage:"arrow.clockwise") { shelf.refresh() }
+                Button("发现设置",systemImage:"slider.horizontal.3") { shelf.dialog = .discovery }
+                Button("重新扫描",systemImage:"arrow.clockwise") { shelf.scan(force:true) }.disabled(shelf.scanning)
             }.padding(.horizontal,32).padding(.bottom,8)
         } else if shelf.scope == .archived {
             Text("点按即可恢复。归档和移除入口都不会删除原文件。").foregroundStyle(.secondary).padding(.horizontal,32)
@@ -337,14 +353,18 @@ struct Panel:View {
             Lake()
             HStack(spacing:0) {
                 NavigationRail()
-                VStack(alignment:.leading,spacing:0) {
-                    header
-                    hintLine
-                    if let issue = shelf.damaged {
-                        VStack { Text(issue); Button("在访达中检查") { shelf.project(shelf.file.file.deletingLastPathComponent().path) } }
-                            .frame(maxWidth:.infinity,maxHeight:.infinity)
-                    } else if results.isEmpty { empty }
-                    else { GeometryReader { proxy in content(proxy.size) } }
+                if shelf.scope == .tasks {
+                    TaskPanel()
+                } else {
+                    VStack(alignment:.leading,spacing:0) {
+                        header
+                        hintLine
+                        if let issue = shelf.damaged {
+                            VStack { Text(issue); Button("在访达中检查") { shelf.project(shelf.file.file.deletingLastPathComponent().path) } }
+                                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                        } else if results.isEmpty { empty }
+                        else { GeometryReader { proxy in content(proxy.size) } }
+                    }
                 }
             }.foregroundStyle(Color.ink)
             if let held = movement.work {
@@ -363,11 +383,12 @@ struct Panel:View {
         .frame(minWidth:868,minHeight:634)
         .ignoresSafeArea()
         .dropDestination(for:URL.self) { urls,_ in shelf.drop(urls) } isTargeted:{ dropping=$0 }
-        .onChange(of:shelf.focusSearch) { _,_ in search=true }
+        .onChange(of:shelf.focusSearch) { _,_ in search = shelf.scope != .tasks }
         .onChange(of:shelf.query) { _,_ in shelf.cursor = shelf.query.isEmpty ? nil : results.first?.id }
         .onChange(of:shelf.scope) { _,_ in search=false }
         .sheet(item:$shelf.dialog) { value in
             switch value {
+            case .discovery: DiscoverySettings().environmentObject(shelf)
             case .work(let item): Editor(work:item).environmentObject(shelf)
             case .group(let name): GroupSheet(name).environmentObject(shelf)
             }

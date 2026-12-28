@@ -11,7 +11,35 @@ struct Checks {
         do { try body() } catch { count += 1; return }
         throw ShelfError("错误接受：" + name)
     }
+    static func checkReceipts() throws {
+        func item(_ receipt:[String:Any]?) throws -> ScheduledItem {
+            var row:[String:Any] = [
+                "id":"test", "kind":"heartbeat", "name":"示例", "prompt":"测试", "status":"ACTIVE",
+                "rule":"FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=8,10;BYMINUTE=15",
+                "cwd":"/tmp", "file":"test", "revision":"a", "warning":"", "nativeModel":"跟随会话",
+                "provider":"Antigravity", "model":"selected", "last":900000, "synced":true
+            ]
+            row["receipt"] = receipt
+            return try JSONDecoder().decode(ScheduledItem.self,from:JSONSerialization.data(withJSONObject:row))
+        }
+        let fresh = try item(nil)
+        try expect(fresh.waitingForReceipt && fresh.editable,"已同步但尚未调用")
+        try expect(fresh.schedule.contains("08:15、10:15"),"保留多时段显示")
+        let legacy = try item(["status":"模型已返回","at":901000])
+        try expect(!legacy.waitingForReceipt && legacy.receipt?.warning == nil,"兼容旧回执")
+        let previous = try item(["status":"模型已返回","startedAt":800000,"at":901000])
+        try expect(previous.waitingForReceipt,"上一次调用晚结束不能覆盖本轮状态")
+        let blocked = try item(["status":"权限受阻","at":950000,"startedAt":901000,
+                                "reportedModel":"selected","toolSteps":5,"deniedActions":1])
+        try expect(!blocked.waitingForReceipt && blocked.receipt?.warning?.contains("1 项") == true,"提示权限受阻")
+        try expect(blocked.receipt?.reportedModel == blocked.model && blocked.receipt?.toolSteps == 5,"模型与工具回执")
+        for status in ["调用失败", "未收到正文"] {
+            let failed = try item(["status":status,"at":902000])
+            try expect(failed.receipt?.warning != nil,"异常回执 \(status)")
+        }
+    }
     static func main() throws {
+        try checkReceipts()
         let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at:tmp,withIntermediateDirectories:true)
         defer { try? fm.removeItem(at:tmp) }

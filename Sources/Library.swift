@@ -9,7 +9,7 @@ enum Kind: String, Codable, CaseIterable, Identifiable {
 }
 
 enum Scope: Hashable {
-    case all, favorites, recent, kind(Kind), group(String), archived, discover
+    case all, favorites, recent, kind(Kind), group(String), archived, discover, tasks
     var label: String {
         switch self {
         case .all: "全部作品"
@@ -19,6 +19,7 @@ enum Scope: Hashable {
         case .group(let g): g
         case .archived: "已归档"
         case .discover: "发现"
+        case .tasks: "定时任务"
         }
     }
     var icon: String {
@@ -30,6 +31,7 @@ enum Scope: Hashable {
         case .group: "folder.fill"
         case .archived: "archivebox"
         case .discover: "sparkle.magnifyingglass"
+        case .tasks: "calendar.badge.clock"
         }
     }
 }
@@ -114,14 +116,16 @@ struct Work: Codable, Identifiable, Equatable {
     var archived = false
     var lastOpened: Date?
     var extras: [Shortcut] = []
+    var discovery: Discovered?
     var webURL: URL? { Target.site(target) }
     var isLocal: Bool { target.hasPrefix("/") || target.hasPrefix("~/") }
     var sourceLabel: String {
+        if isProjectOnly { return "网页工程" }
         if let site = webURL { return site.host ?? target }
         return target.lowercased().hasSuffix(".app") ? "Mac 应用" : "本地网页"
     }
     var searchText: String {
-        let words = [name,group,note,kind.rawValue,sourceLabel,target,project, extras.map(\.name).joined(separator:" ")].joined(separator:" ")
+        let words = [name,group,note,kind.rawValue,sourceLabel,target,project,discovery?.attribution ?? "", extras.map(\.name).joined(separator:" ")].joined(separator:" ")
         let pinyin = (name.applyingTransform(.toLatin, reverse:false) ?? name).folded.split(separator:" ")
         return words.folded + " " + pinyin.joined() + " " + String(pinyin.compactMap(\.first))
     }
@@ -154,10 +158,13 @@ struct Library: Codable, Equatable {
     var groups: [String] = []
     var items: [Work] = []
     var suggestions: [Work] = []
+    var discovery: DiscoveryOptions?
 
     func filter(_ scope: Scope, _ query: String = "", found: [Work] = []) -> [Work] {
+        if scope == .tasks { return [] }
         let terms = query.folded.split(whereSeparator: \.isWhitespace)
         var result = (scope == .discover ? found : items).filter { item in
+            if hidesLocalPage(item) { return false }
             if !terms.isEmpty {
                 let index = item.searchText
                 guard terms.allSatisfy({ index.contains($0) }) else { return false }
@@ -201,9 +208,10 @@ struct Library: Codable, Equatable {
         work.note = work.note.trimmed
         work.project = work.project.trimmed
         guard !work.name.isEmpty else { throw ShelfError("给作品起个名字。") }
-        let url = try Target.resolve(work.target)
+        let url = try work.resolved(work.target)
         let key = Target.canonical(work.target)
-        if let duplicate = items.first(where: { $0.id != work.id && Target.canonical($0.target) == key }) {
+        let identity = DiscoveryIndex.key(work.target)
+        if let duplicate = items.first(where: { $0.id != work.id && !hidesLocalPage($0) && $0.matchingKeys.contains(identity) }) {
             throw ShelfError("「\(duplicate.name)」已在\(duplicate.archived ? "归档中，请先恢复" : "应用架中")。")
         }
         if url.isFileURL { work.target = shortPath(url) }
@@ -216,7 +224,19 @@ struct Library: Codable, Equatable {
         }
         if !groups.contains(work.group) { work.group = "" }
         if let index = items.firstIndex(where: { $0.id == work.id }) {
-            if Target.canonical(items[index].target) != key { work.extras = []; work.lastOpened = nil }
+            if Target.canonical(items[index].target) != key {
+                work.extras = []
+                work.lastOpened = nil
+                if let old = items[index].discovery, !old.projectOnly {
+                    preferences.ignored.append(.init(id:UUID(),name:items[index].name,keys:old.keys))
+                    work.discovery = nil
+                }
+            }
+            items[index] = work
+        } else if let index = items.firstIndex(where: { hidesLocalPage($0) && DiscoveryIndex.key($0.target) == identity }) {
+            // Re-adding a hidden automatic page explicitly turns it into a manual entry.
+            work.id = items[index].id
+            work.lastOpened = items[index].lastOpened
             items[index] = work
         } else { items.append(work) }
         suggestions.removeAll { $0.id == work.id || Target.canonical($0.target) == key }
