@@ -617,6 +617,13 @@ def merge(records):
         output.append(dict(name=main["name"],target=main["target"],kind=kind,project=project,
                            origins=origins,keys=keys,modified=main["modified"],extras=extras,
                            projectOnly=main["kind"]=="project"))
+        # An export may live in a different checkout from the deployment manifest.
+        # Use only a copy explicitly matched to this published site, never an arbitrary alias.
+        if copies and live_url(main["target"]):
+            site_keys = {k for k in main["keys"] if k.startswith("site:")}
+            copy = next((r for r in copies if not site_keys.isdisjoint(r["keys"])),None)
+            if copy:
+                output[-1]["iconSource"] = dict(project=copy["project"],page=copy["target"])
     return sorted(output,key=lambda r:(-r["modified"],r["name"],r["target"]))
 
 

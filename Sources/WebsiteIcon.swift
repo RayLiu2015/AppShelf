@@ -7,6 +7,8 @@ struct WebsiteIcon: Hashable, Sendable {
     let origin: URL
     let site: String?
     let project: String?
+    let page: String?
+    let published: Date?
 
     init?(_ item: Work) {
         guard item.image.isEmpty, item.glyph.isEmpty, let url = item.webURL,
@@ -14,7 +16,11 @@ struct WebsiteIcon: Hashable, Sendable {
         origin = root
         let metadata = item.target == item.discovery?.target ? item.discovery : nil
         site = metadata?.keys.first { $0.hasPrefix("site:") }
-        project = site == nil || metadata?.project.isEmpty != false ? nil : metadata?.project
+        let source = metadata?.iconSource
+        let folder = source?.project ?? metadata?.project ?? ""
+        project = site == nil || folder.isEmpty ? nil : folder
+        published = site == nil ? nil : metadata?.date
+        page = source?.page
     }
 
     static func origin(of url:URL) -> URL? {
@@ -30,8 +36,9 @@ struct WebsiteIcon: Hashable, Sendable {
         return c.url
     }
 
+    var identity: String { site ?? origin.absoluteString }
     var filename: String {
-        SHA256.hash(data:Data((site ?? origin.absoluteString).utf8)).map { String(format:"%02x",$0) }.joined() + ".png"
+        SHA256.hash(data:Data(identity.utf8)).map { String(format:"%02x",$0) }.joined() + ".png"
     }
 
     // Private site artwork imported from an owner's source survives cache eviction.
@@ -115,27 +122,65 @@ struct WebsiteIcon: Hashable, Sendable {
         return rep.representation(using:.png,properties:[:])
     }
 
-    func fromProject() async -> Data? {
-        guard let project, let site else { return nil }
-        let root = local(project).resolvingSymlinksInPath()
-        guard Target.allowed(root), let info = Self.read(root.appendingPathComponent(".openai/hosting.json"),maximum:65536),
-              let manifest = try? JSONSerialization.jsonObject(with:info) as? [String:Any],
-              let id = manifest["project_id"] as? String, site == "site:"+id else { return nil }
-        for sub in ["dist","public",""] {
-            let folder = root.appendingPathComponent(sub)
+    static func modified(_ file: URL) -> Date {
+        (try? file.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+    }
+
+    struct Artwork: Sendable {
+        let png: Data
+        let modified: Date
+    }
+
+    func fromProject() async -> Artwork? {
+        guard let project, let site, project.hasPrefix("~/") || project.hasPrefix("/") else { return nil }
+        let root = local(project)
+        let shared = root.path == home.appendingPathComponent("Developer").path
+        guard root.path != "/", root.path != home.path, Target.allowed(root),
+              root.resolvingSymlinksInPath().path == root.path else { return nil }
+        let manifest = root.appendingPathComponent(".openai/hosting.json")
+        var pages = [URL]()
+        if let page {
+            let file = local(page)
+            guard file.path.hasPrefix(root.path+"/"), Target.allowed(file),
+                  !shared || file.deletingLastPathComponent().path == root.path,
+                  ["html","htm"].contains(file.pathExtension.lowercased()),
+                  !file.lastPathComponent.hasPrefix("."), file.resolvingSymlinksInPath().path == file.path,
+                  (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true else { return nil }
+            pages.append(file)
+        }
+        if !shared {
+            // A conflicting, unreadable or symlinked manifest always vetoes a title/slug match.
+            for file in [manifest.deletingLastPathComponent(),manifest] {
+                if (try? fm.destinationOfSymbolicLink(atPath:file.path)) != nil { return nil }
+            }
+            if fm.fileExists(atPath:manifest.path) {
+                guard let info = Self.read(manifest,maximum:65536),
+                      let fields = try? JSONSerialization.jsonObject(with:info) as? [String:Any],
+                      let id = fields["project_id"] as? String, site == "site:"+id else { return nil }
+                if pages.isEmpty {
+                    pages = ["dist/index.html","public/index.html","index.html"].map { root.appendingPathComponent($0) }
+                }
+            }
+        }
+        for file in pages {
+            let folder = file.deletingLastPathComponent()
             guard folder.resolvingSymlinksInPath().path == folder.path else { continue }
-            var names = ["apple-touch-icon.png","favicon.svg","favicon.png","favicon.ico"]
-            if let html = Self.read(folder.appendingPathComponent("index.html"),maximum:131072) {
+            var names = shared ? [] : ["apple-touch-icon.png","favicon.svg","favicon.png","favicon.ico","logo.svg","logo.png"]
+            if let html = Self.read(file,maximum:131072) {
                 names = Self.links(String(decoding:html,as:UTF8.self)) + names
             }
+            let updated = Self.modified(file)
             for value in names.prefix(12) {
-                if let raw = Self.inline(value), let png = await Self.png(raw) { return png }
+                if let raw = Self.inline(value), let png = await Self.png(raw) {
+                    return Artwork(png:png,modified:updated)
+                }
                 guard let c = URLComponents(string:value), c.scheme == nil, c.host == nil, !c.path.isEmpty,
-                      !c.path.split(separator:"/").contains("..") else { continue }
-                let url = folder.appendingPathComponent(c.path)
-                guard url.resolvingSymlinksInPath().path.hasPrefix(folder.path+"/"),
+                      !c.path.split(separator:"/").contains(where:{ $0.hasPrefix(".") && $0 != "." }) else { continue }
+                let url = folder.appendingPathComponent(c.path).standardizedFileURL
+                guard url.path.hasPrefix(folder.path+"/"), url.resolvingSymlinksInPath().path == url.path,
+                      !shared || url.deletingLastPathComponent().path == folder.path,
                       let data = Self.read(url), let png = await Self.png(data) else { continue }
-                return png
+                return Artwork(png:png,modified:max(updated,Self.modified(url)))
             }
         }
         return nil
@@ -153,9 +198,15 @@ private final class SameOrigin: NSObject, URLSessionTaskDelegate {
 
 actor WebsiteIcons {
     static let shared = WebsiteIcons()
-    private var pending: [WebsiteIcon:Task<Data?,Never>] = [:]
-    private var retryAfter: [WebsiteIcon:Date] = [:]
-    private let session:URLSession = {
+    private let cache: URL
+    private let imported: URL
+    private let session: URLSession
+    private var pending: [String:(key:WebsiteIcon,task:Task<Data?,Never>)] = [:]
+    private var checked: [String:(key:WebsiteIcon,until:Date)] = [:]
+
+    init(cache:URL = WebsiteIcon.cache, imported:URL = WebsiteIcon.imported, session:URLSession? = nil) {
+        self.cache = cache
+        self.imported = imported
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
@@ -163,34 +214,47 @@ actor WebsiteIcons {
         config.urlCache = nil
         config.timeoutIntervalForRequest = 5
         config.timeoutIntervalForResource = 10
-        return URLSession(configuration:config,delegate:SameOrigin(),delegateQueue:nil)
-    }()
+        self.session = session ?? URLSession(configuration:config,delegate:SameOrigin(),delegateQueue:nil)
+    }
 
-    func load(_ key:WebsiteIcon, network:Bool = true) async -> Data? {
-        if let saved = WebsiteIcon.read(WebsiteIcon.imported.appendingPathComponent(key.filename)) { return saved }
-        let file = WebsiteIcon.cache.appendingPathComponent(key.filename)
+    func load(_ key:WebsiteIcon, network:Bool = true, now:Date = Date()) async -> Data? {
+        if let saved = WebsiteIcon.read(imported.appendingPathComponent(key.filename)) { return saved }
+        let file = cache.appendingPathComponent(key.filename)
         let cached = WebsiteIcon.read(file)
-        if cached != nil, let modified = try? file.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate,
-           modified > Date().addingTimeInterval(-604800) { return cached }
-        guard network, (retryAfter[key] ?? .distantPast) < Date() else { return cached }
-        if let task = pending[key] { return await task.value ?? cached }
+        guard network else { return cached }
+        if let active = pending[key.identity] {
+            if active.key == key { return await active.task.value }
+            active.task.cancel()
+        }
         let task = Task<Data?,Never> {
-            if let local = await key.fromProject() { return local }
-            return await fetch(key.origin)
+            // A linked export can change without a new URL, publication timestamp or filename.
+            let local = await key.fromProject()
+            let last = checked[key.identity]
+            let current = local.map { $0.modified >= (key.published ?? .distantPast) } ?? false
+            var result: Data?
+            if current {
+                result = local?.png
+            } else if !Task.isCancelled && (last?.key != key || (last?.until ?? .distantPast) <= now) {
+                result = await fetch(key.origin)
+                if !Task.isCancelled { checked[key.identity] = (key,now.addingTimeInterval(15*60)) }
+            }
+            guard !Task.isCancelled else { return nil }
+            // A private site may reject anonymous requests. Keep the newest usable copy.
+            if result == nil, let local, cached == nil || local.modified > WebsiteIcon.modified(file) {
+                result = local.png
+            }
+            if let result, result != cached { try? WebsiteIcon.store(result,at:file) }
+            pending[key.identity] = nil
+            return result ?? cached
         }
-        pending[key] = task
-        let result = await task.value
-        pending[key] = nil
-        if let result {
-            try? WebsiteIcon.store(result,at:file)
-        } else {
-            retryAfter[key] = Date().addingTimeInterval(3600)
-        }
-        return result ?? cached
+        pending[key.identity] = (key,task)
+        return await task.value
     }
 
     private func get(_ url:URL,html:Bool = false) async throws -> Data? {
-        let (bytes,response) = try await session.bytes(from:url)
+        var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
+        request.setValue("no-cache",forHTTPHeaderField:"Cache-Control")
+        let (bytes,response) = try await session.bytes(for:request)
         defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
         let maximum = html ? 131072 : WebsiteIcon.limit
@@ -212,7 +276,7 @@ actor WebsiteIcons {
         if html == nil && host.hasSuffix(".chatgpt.site") { return nil }
         let links = html.map { WebsiteIcon.links(String(decoding:$0,as:UTF8.self)) } ?? []
         var seen = Set<URL>()
-        for href in Array(links.prefix(5)) + ["/apple-touch-icon.png","/favicon.svg","/favicon.ico"] {
+        for href in Array(links.prefix(5)) + ["/apple-touch-icon.png","/favicon.svg","/favicon.png","/favicon.ico"] {
             if let raw = WebsiteIcon.inline(href), let icon = await WebsiteIcon.png(raw) { return icon }
             guard let url = URL(string:href,relativeTo:root)?.absoluteURL,
                   WebsiteIcon.origin(of:url)==root, seen.insert(url).inserted,

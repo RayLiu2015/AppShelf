@@ -36,13 +36,21 @@ struct Brand: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var websiteIconRefresh = 0
+}
 @MainActor private let artwork = NSCache<NSString,NSImage>()
 struct WorkIcon: View {
     let item: Work
     var size: CGFloat
     var hasBadge = true
     var allowNetwork = true
-    @State private var logo: (key:WebsiteIcon,image:NSImage)?
+    @Environment(\.websiteIconRefresh) private var refresh
+    private struct Request: Equatable {
+        let key: WebsiteIcon
+        let refresh: Int
+    }
+    @State private var logo: (identity:String,data:Data,image:NSImage)?
     private var isApp: Bool { item.isLocal && item.target.lowercased().hasSuffix(".app") }
     private var image: NSImage? {
         let path = item.image.isEmpty ? (isApp ? item.target : "") : item.image
@@ -61,7 +69,7 @@ struct WorkIcon: View {
         let shape = RoundedRectangle(cornerRadius:size*0.236,style:.continuous)
         let colors = palettes.indices.contains(item.tint) ? palettes[item.tint] : palettes[0]
         let key = WebsiteIcon(item)
-        let icon = logo?.key == key ? logo?.image : nil
+        let icon = logo?.identity == key?.identity ? logo?.image : nil
         ZStack {
             if let image {
                 if isApp && item.image.isEmpty {
@@ -93,11 +101,20 @@ struct WorkIcon: View {
                     .offset(x:size*0.048,y:size*0.04)
             }
         }.accessibilityHidden(true)
-        .task(id:key) {
+        .task(id:key.map { Request(key:$0,refresh:allowNetwork ? refresh : 0) }) {
             guard let key else { logo = nil; return }
-            guard let data = await WebsiteIcons.shared.load(key,network:allowNetwork),
-                  !Task.isCancelled, let image = NSImage(data:data) else { return }
-            logo = (key,image)
+            @MainActor func display(_ bytes:Data?) {
+                guard let data = bytes, !Task.isCancelled,
+                      logo?.identity != key.identity || logo?.data != data,
+                      let image = NSImage(data:data) else { return }
+                logo = (key.identity,data,image)
+            }
+            if !allowNetwork || logo?.identity != key.identity {
+                display(await WebsiteIcons.shared.load(key,network:false))
+            }
+            if allowNetwork && !Task.isCancelled {
+                display(await WebsiteIcons.shared.load(key))
+            }
         }
     }
 }

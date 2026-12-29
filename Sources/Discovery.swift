@@ -28,6 +28,10 @@ struct Discovered: Codable, Equatable {
     let name, project, target: String
     let kind: Kind
     let extras: [Shortcut]
+    struct IconSource: Codable, Equatable {
+        let project, page: String
+    }
+    var iconSource: IconSource?
 
     var date: Date { Date(timeIntervalSince1970:modified) }
     var attribution: String { origins.joined(separator:" · ") }

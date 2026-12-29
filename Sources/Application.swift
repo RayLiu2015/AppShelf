@@ -7,6 +7,7 @@ struct AppShelf: App {
     var body: some Scene {
         Window("应用架", id:"shelf") {
             Panel().environmentObject(shelf)
+                .environment(\.websiteIconRefresh,shelf.iconRefresh)
                 .onReceive(Timer.publish(every:90, on:.main, in:.common).autoconnect()) { _ in
                     if shelf.dialog == nil { shelf.scan() }
                 }

@@ -56,12 +56,25 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(one["origins"],["Codex Sites","本机"])
         self.assertIn("site:study",one["keys"])
         self.assertEqual(one["extras"],[dict(name="打开本地副本",target="~/Developer/word-notes/index.html")])
+        self.assertEqual(one["iconSource"],dict(project=one["project"],page=one["extras"][0]["target"]))
         self.assertEqual(self.scan(),[one])
         self.assertEqual(len(self.scan(localPages=True)),3)
         self.assertEqual(cache.stat().st_mode & 0o777,0o600)
         self.publication("get_site",dict(id="study",title="Word Notes",status="active",current_user_role="owner",
                                          current_live_url=None,current_preview_url=url),2)
         self.assertEqual(self.scan(),[])
+
+    def test_icon_source_uses_the_matched_export(self):
+        self.publication("get_site",dict(id="demo",title="Practice",status="active",current_user_role="owner",
+                                         current_live_url="https://practice.chatgpt.site"))
+        self.write("Developer/study-site/.openai/hosting.json",'{"project_id":"demo"}')
+        self.write("Developer/study/index.html","<title>Practice</title>")
+        one,=self.scan()
+        self.assertEqual(one["project"],"~/Developer/study-site")
+        self.assertEqual(one["iconSource"],dict(project="~/Developer/study",page="~/Developer/study/index.html"))
+        self.write("Developer/study/index.html","<title>Unrelated</title>")
+        one,=self.scan()
+        self.assertNotIn("iconSource",one)
 
     def test_site_identity_and_ambiguity(self):
         def site(key,host):
@@ -203,6 +216,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(one["target"],site["current_live_url"])
         self.assertEqual(one["project"],"~/Documents/Codex/project")
         self.assertEqual(one["extras"],[dict(name="打开本地副本",target="~/Documents/Codex/project/dist/index.html")])
+        self.assertEqual(one["iconSource"],dict(project=one["project"],page=one["extras"][0]["target"]))
         with sqlite3.connect(path) as db:
             call(db,"sites.save_version_and_deploy_private",dict(project_id="new",title="新网站",type="publish",
                  status="succeeded",url="https://new.chatgpt.site"),2)

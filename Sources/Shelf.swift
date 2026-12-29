@@ -20,6 +20,7 @@ final class Shelf: ObservableObject {
     @Published var focusSearch = false
     @Published var cursor: UUID?
     @Published var scanning = false
+    @Published private(set) var iconRefresh = 0
     @Published var scanMessage = ""
     @Published var scanIssues: [String] = []
     @Published private(set) var syncingSites = false
@@ -75,6 +76,7 @@ final class Shelf: ObservableObject {
     func scan(force: Bool = false) {
         let options = library.preferences
         guard file.file == LibraryFile.live.file, damaged == nil else { return }
+        if !options.enabled && !force { iconRefresh += 1 }
         syncSites()
         if scanning {
             if force { pendingScan = true }
@@ -85,6 +87,7 @@ final class Shelf: ObservableObject {
         Task {
             defer {
                 scanning = false
+                iconRefresh += 1
                 lastScan = Date()
                 if pendingScan {
                     pendingScan = false
