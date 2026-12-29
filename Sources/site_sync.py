@@ -86,7 +86,7 @@ def list_account_sites(stamp):
         previous = signal.signal(signal.SIGALRM, timeout)
         signal.alarm(60)
         try:
-            call("initialize",dict(clientInfo=dict(name="appshelf",title="AppShelf",version="1.4.0"),
+            call("initialize",dict(clientInfo=dict(name="appshelf",title="AppShelf",version="1.4.1"),
                                    capabilities=dict(explicitGatewayOauth=True)))
             proc.stdin.write('{"method":"initialized","params":{}}\n')
             thread = call("thread/start",dict(cwd=work,ephemeral=True,sandbox="read-only",approvalPolicy="on-request"))

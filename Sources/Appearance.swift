@@ -85,7 +85,7 @@ struct WorkIcon: View {
         }.frame(width:size,height:size)
         .shadow(color:Color(hex:0x182b4d).opacity(isApp ? 0.09 : 0.21),radius:size*0.07,y:size*0.045)
         .overlay(alignment:.bottomTrailing) {
-            if hasBadge && item.webURL != nil && icon == nil {
+            if hasBadge && item.webURL != nil {
                 Image(systemName:"safari.fill").resizable().scaledToFit().symbolRenderingMode(.palette)
                     .foregroundStyle(.white,Color(hex:0x2f89fa)).frame(width:size*0.26,height:size*0.26)
                     .background(Circle().fill(.white).padding(-1.4))
