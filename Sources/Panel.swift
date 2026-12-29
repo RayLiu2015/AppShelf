@@ -304,13 +304,31 @@ struct Panel:View {
         if shelf.scope == .discover {
             HStack {
                 if shelf.scanning { ProgressView().controlSize(.small) }
-                Text(shelf.scanning ? "正在查找作品…" : (shelf.library.preferences.enabled ? shelf.scanMessage : "自动收录已关闭"))
-                    .foregroundStyle(.secondary).lineLimit(1)
+                VStack(alignment:.leading,spacing:3) {
+                    Text(shelf.scanning ? "正在查找作品…" : (shelf.library.preferences.enabled ? shelf.scanMessage : "自动收录已关闭"))
+                        .foregroundStyle(.secondary).lineLimit(1)
+                    if shelf.library.preferences.sites {
+                        if shelf.syncingSites {
+                            Text("正在同步 Sites 账号…").font(.caption).foregroundStyle(.secondary)
+                        } else if let issue = shelf.siteSyncError {
+                            Label(issue,systemImage:"exclamationmark.triangle").font(.caption)
+                                .foregroundStyle(.orange).lineLimit(1).help(issue)
+                        } else if !shelf.siteSyncMessage.isEmpty {
+                            Text(shelf.siteSyncMessage).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 if !shelf.scanIssues.isEmpty {
                     Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
                         .help(shelf.scanIssues.joined(separator:"\n"))
                 }
                 Spacer()
+                if shelf.library.preferences.sites {
+                    Button("同步 Sites",systemImage:"arrow.triangle.2.circlepath.icloud") {
+                        shelf.syncSites(force:true)
+                    }.disabled(shelf.syncingSites || shelf.damaged != nil)
+                        .help("立即从当前 Codex 账号读取你发布的网站，包括在手机上发布的网站")
+                }
                 Button("发现设置",systemImage:"slider.horizontal.3") { shelf.dialog = .discovery }
                 Button("重新扫描",systemImage:"arrow.clockwise") { shelf.scan(force:true) }.disabled(shelf.scanning)
             }.padding(.horizontal,32).padding(.bottom,8)

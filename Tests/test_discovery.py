@@ -34,6 +34,79 @@ class DiscoveryTests(unittest.TestCase):
         path.write_text(text)
         return path
 
+    def publication(self, tool, result, stamp=1):
+        with sqlite3.connect(self.codex/"thread_history_1.sqlite") as db:
+            db.execute("CREATE TABLE IF NOT EXISTS thread_items(item_type,created_at_ms,item_json)")
+            data=dict(tool="sites."+tool,server="codex_apps",result={"structuredContent":result},status="completed")
+            db.execute("INSERT INTO thread_items VALUES('mcpToolCall',?,?)",(stamp,json.dumps(data)))
+
+    def test_published_snapshot(self):
+        url="https://word-notes-abc123.user.chatgpt.site"
+        publish=dict(project_id="study",title="Word Notes",url=url,type="publish",status="succeeded")
+        self.publication("save_version_and_deploy_private",publish)
+        self.write("Developer/word-notes/index.html","<title>Word Notes</title>")
+        self.write("Developer/word-notes/guide.html","<title>Help</title>")
+        self.write("Developer/other/index.html","<title>Word Notes</title><p>Different project</p>")
+        self.assertEqual(self.scan(sites=False),[])
+        cache=self.home/"Library/Application Support/AppShelf/site-index.json"
+        self.assertFalse(cache.exists())
+        one,=self.scan()
+        self.assertEqual(one["target"],url)
+        self.assertEqual(one["project"],"~/Developer/word-notes")
+        self.assertEqual(one["origins"],["Codex Sites","本机"])
+        self.assertIn("site:study",one["keys"])
+        self.assertEqual(one["extras"],[dict(name="打开本地副本",target="~/Developer/word-notes/index.html")])
+        self.assertEqual(self.scan(),[one])
+        self.assertEqual(len(self.scan(localPages=True)),3)
+        self.assertEqual(cache.stat().st_mode & 0o777,0o600)
+        self.publication("get_site",dict(id="study",title="Word Notes",status="active",current_user_role="owner",
+                                         current_live_url=None,current_preview_url=url),2)
+        self.assertEqual(self.scan(),[])
+
+    def test_site_identity_and_ambiguity(self):
+        def site(key,host):
+            return dict(id=key,title="Notes",status="active",current_user_role="owner",
+                        current_live_url="https://"+host+".chatgpt.site")
+        a,b=site("first","notes-abc123"),site("second","notes-abc456")
+        self.publication("list_sites",dict(items=[a,b]))
+        for project,key in [("One","first"),("Two","second"),("Mirror","first")]:
+            self.write("Developer/"+project+"/.openai/hosting.json",json.dumps({"project_id":key}))
+            self.write("Developer/"+project+"/index.html","<title>Identical template</title>")
+        self.write("Developer/notes/index.html","<title>Notes</title>")
+        items=self.scan(localPages=True)
+        self.assertEqual(len(items),3)
+        self.assertEqual({i["target"] for i in items},{a["current_live_url"],b["current_live_url"],"~/Developer/notes/index.html"})
+        first=next(i for i in items if "site:first" in i["keys"])
+        self.assertEqual({copy["target"] for copy in first["extras"]},
+                         {"~/Developer/One/index.html","~/Developer/Mirror/index.html"})
+        self.assertNotIn("site:second",first["keys"])
+        self.publication("get_site",b | dict(status="suspended"),2)
+        self.write("Developer/notes/.openai/hosting.json",'{"project_id":"unknown"}')
+        one,=self.scan()
+        self.assertEqual(len(one["extras"]),2)
+        linked=self.home/"Developer/notes/.openai/hosting.json"
+        linked.unlink()
+        linked.symlink_to(self.home/"Developer/One/.openai/hosting.json")
+        self.assertEqual(self.scan(),[one])
+        self.publication("get_site",a | dict(current_live_url="https://renamed.chatgpt.site"),3)
+        renamed,=self.scan()
+        self.assertEqual(renamed["target"],"https://renamed.chatgpt.site")
+        self.assertEqual(renamed["extras"],one["extras"])
+
+    def test_no_preview_or_untrusted_site(self):
+        site=dict(id="preview",title="Draft",status="active",current_user_role="owner",
+                  url="https://draft.chatgpt.site",expected_url="https://draft.chatgpt.site")
+        self.publication("list_sites",dict(items=[site,site|dict(id="shared",current_user_role="editor",
+                        current_live_url="https://shared.chatgpt.site")]))
+        for i,url in enumerate(["https://user@one.chatgpt.site","https://one.chatgpt.site/?secret",
+                                "https://one.chatgpt.site/preview","https://one.chatgpt.site.evil.test",
+                                "https://a\nb.chatgpt.site","https://one.chatgpt.site:8080"]):
+            self.publication("get_site",site|dict(id=str(i),current_live_url=url))
+        publish=dict(project_id="failed",title="Fail",type="publish",status="failed",url="https://bad.chatgpt.site")
+        self.publication("get_deployment_status",publish)
+        self.publication("get_deployment_status",publish|dict(type="preview",status="succeeded"))
+        self.assertEqual(self.scan(),[])
+
     def app(self, base, name, identifier):
         path = self.home/base/(name+".app/Contents")
         exe = self.write(path/"MacOS"/name, "never run")
@@ -129,6 +202,7 @@ class DiscoveryTests(unittest.TestCase):
         one,=self.scan()
         self.assertEqual(one["target"],site["current_live_url"])
         self.assertEqual(one["project"],"~/Documents/Codex/project")
+        self.assertEqual(one["extras"],[dict(name="打开本地副本",target="~/Documents/Codex/project/dist/index.html")])
         with sqlite3.connect(path) as db:
             call(db,"sites.save_version_and_deploy_private",dict(project_id="new",title="新网站",type="publish",
                  status="succeeded",url="https://new.chatgpt.site"),2)

@@ -10,10 +10,10 @@ struct DiscoverySettings: View {
         VStack(alignment:.leading,spacing:11) {
             Label("发现设置",systemImage:"sparkle.magnifyingglass").font(.title2.bold())
             Toggle("自动收录新作品",isOn:$options.enabled).toggleStyle(.switch)
-            Text("启动、回到前台和运行期间每 90 秒检查一次。只保存入口，不运行代码。")
+            Text("启动、回到前台和运行期间每 90 秒检查本机作品。")
                 .foregroundStyle(.secondary).font(.callout)
-            Toggle("从本机 Codex Sites 发布记录发现网站",isOn:$options.sites)
-            Text("只查本机已有的站点记录，不读取聊天正文，不调用模型。关闭后会保留已收录的网站。")
+            Toggle("自动收录已发布的 Codex Sites 网站",isOn:$options.sites)
+            Text("启动时和运行期间每 15 分钟同步当前账号，包括手机发布的网站。优先打开线上版，右键可打开本地副本。关闭后保留已收录的网站。")
                 .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal:false,vertical:true)
             Toggle("自动收录本地网页",isOn:$options.includesLocalPages)
             Text("包括 HTML、网页工程和本机服务。关闭后隐藏自动收录的本地网页，保留游戏和手动添加、收藏或编辑过的作品。")
@@ -54,8 +54,10 @@ struct DiscoverySettings: View {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("完成") {
                     do {
+                        let old = shelf.library.preferences
                         try shelf.update { $0.preferences = options }
                         dismiss()
+                        if options.enabled && options.sites && (!old.enabled || !old.sites) { shelf.syncSites(force:true) }
                         if options.enabled { shelf.scan(force:true) }
                     } catch { self.error = error.localizedDescription }
                 }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)

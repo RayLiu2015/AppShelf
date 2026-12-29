@@ -75,23 +75,28 @@ def site_rows(db, after):
     # deployment credentials, access lists or authentication fields into the application.
     return db.execute("""
         WITH calls AS MATERIALIZED (
-            SELECT rowid AS seq, created_at_ms, json_extract(item_json,'$.tool') AS tool,
-                   json_extract(item_json,'$.result.structuredContent') AS data
+            SELECT rowid AS seq, json_extract(item_json,'$.tool') AS tool
             FROM thread_items
             WHERE rowid > ? AND item_type = 'mcpToolCall' AND instr(item_json,'sites.') > 0
+              AND json_valid(item_json)
               AND json_extract(item_json,'$.server')='codex_apps'
               AND json_extract(item_json,'$.status')='completed'
               AND json_extract(item_json,'$.tool') IN ('sites.list_sites','sites.get_site','sites.create_site',
+                'sites.update_site_metadata','sites.change_site_slug',
                 'sites.save_version_and_deploy_private','sites.deploy_private_site_version',
                 'sites.deploy_site_version','sites.get_deployment_status','sites.save_version_and_deploy_site')
-        ), results AS (
-            SELECT seq, created_at_ms, tool, data AS obj FROM calls WHERE tool != 'sites.list_sites'
+        ), results(seq, created_at_ms, tool, obj) AS (
+            SELECT seq, created_at_ms, tool, json_extract(item_json,'$.result.structuredContent')
+            FROM calls JOIN thread_items AS t ON t.rowid=calls.seq WHERE tool != 'sites.list_sites'
             UNION ALL
-            SELECT seq, created_at_ms, tool, value FROM calls, json_each(data,'$.items')
-            WHERE tool = 'sites.list_sites'
+            SELECT seq, created_at_ms, tool, value
+            FROM calls JOIN thread_items AS t ON t.rowid=calls.seq,
+                 json_each(item_json,'$.result.structuredContent.items') AS listing
+            WHERE tool = 'sites.list_sites' AND listing.type='object'
         )
         SELECT created_at_ms, tool, coalesce(json_extract(obj,'$.project_id'),json_extract(obj,'$.id')),
-            json_extract(obj,'$.title'), coalesce(json_extract(obj,'$.current_live_url'), json_extract(obj,'$.url')),
+            json_extract(obj,'$.title'), CASE WHEN json_extract(obj,'$.type')='publish'
+              THEN json_extract(obj,'$.url') ELSE json_extract(obj,'$.current_live_url') END,
             json_extract(obj,'$.status'),json_extract(obj,'$.current_user_role'),json_extract(obj,'$.type'),
             json_extract(obj,'$.updated_at')
         FROM results WHERE obj IS NOT NULL ORDER BY seq
@@ -99,38 +104,47 @@ def site_rows(db, after):
 
 
 def live_url(value):
-    if not isinstance(value, str):
-        return False
-    u = urlsplit(value)
-    return (u.scheme == "https" and u.hostname and u.hostname.endswith(".chatgpt.site")
-            and u.netloc == u.hostname and not u.query and not u.fragment and u.path in ("", "/"))
+    # Accept only a published origin. Never cache preview links, paths or credentials.
+    return isinstance(value, str) and bool(re.fullmatch(
+        r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+chatgpt\.site/?", value))
 
 
 def sites(warnings):
     path = STORE / "site-index.json"
     cache = read_json(path, {}) or {}
-    items = cache.get("sites", {})
-    files = sorted(CODEX.glob("thread_history_*.sqlite"),key=lambda f:f.stat().st_mtime,reverse=True)
-    if not files:
-        return items
+    if not isinstance(cache,dict) or not isinstance(cache.get("sites"),dict):
+        cache = {}
+    items = {key:site for key,site in cache.get("sites",{}).items()
+             if isinstance(site,dict) and isinstance(site.get("name"),str)
+             and isinstance(site.get("seen"),int) and live_url(site.get("url"))}
     try:
+        files = [p for p in CODEX.glob("thread_history_*.sqlite") if not p.is_symlink() and p.is_file()]
+        if not files:
+            return items
+        files.sort(key=lambda f:f.stat().st_mtime,reverse=True)
         file = files[0]
         with database(file) as db:
             high = db.execute("SELECT coalesce(max(rowid),0) FROM thread_items").fetchone()[0]
             ident = str(file.stat().st_ino)
             old = cache.get("cursor", 0) if cache.get("db") == ident else 0
+            if not isinstance(old,int) or len(items) != len(cache.get("sites",{})):
+                old = 0
             # In-progress rows can be completed in place after first observation.
             for stamp, tool, key, name, url, state, role, kind, modified in site_rows(db, max(0,old-800) if old<=high else 0):
-                if not key or not isinstance(name, str):
+                if not isinstance(key,str) or not key or not isinstance(stamp,int) or stamp < items.get(key,{}).get("seen",0):
                     continue
-                if tool in ("sites.get_site", "sites.list_sites", "sites.create_site"):
-                    if (role != "owner" and tool != "sites.create_site") or state != "active":
+                if tool in ("sites.get_site","sites.list_sites","sites.create_site",
+                            "sites.update_site_metadata","sites.change_site_slug"):
+                    if state in ("suspended","deleting") or (role and role!="owner") or (state=="active" and role=="owner" and not url):
+                        items.pop(key,None)
                         continue
-                elif state != "succeeded" or kind != "publish":
+                    if state != "active" or (role!="owner" and tool!="sites.create_site"):
+                        continue
+                elif state != "succeeded" or kind != "publish" or role not in (None,"owner"):
                     continue
-                if not live_url(url) or stamp < items.get(key, {}).get("seen",0):
+                if not live_url(url) or not isinstance(name,str) or not name.strip():
                     continue
-                items[key] = dict(name=name, url=url, seen=stamp, modified=modified)
+                items[key] = dict(name=name.strip(), url=url, seen=stamp, modified=modified)
         fresh = dict(sites=items, cursor=high, db=ident)
         if high != old or not path.exists() or fresh != cache:
             STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -140,6 +154,27 @@ def sites(warnings):
     except (sqlite3.Error, OSError, ValueError, TypeError):
         warnings.append("无法更新 Codex Sites 本机索引，保留已收录的站点。")
     return items
+
+
+def account_sites(local, warnings):
+    # A complete owner listing takes precedence over old desktop history. Keep
+    # local publications made after the request started until the next refresh.
+    path = STORE/"site-account.json"
+    if not path.exists():
+        return local
+    snapshot = read_json(path)
+    if (not isinstance(snapshot,dict) or not isinstance(snapshot.get("syncedAt"),int)
+            or not isinstance(snapshot.get("sites"),dict)):
+        warnings.append("无法读取 Sites 账号清单，请重新同步。")
+        return local
+    stamp = snapshot["syncedAt"]
+    result = {}
+    for key,site in snapshot["sites"].items():
+        if (isinstance(site,dict) and key and isinstance(site.get("name"),str)
+                and site.get("seen")==stamp and live_url(site.get("url"))):
+            result[key] = site
+    result.update({k:s for k,s in local.items() if s["seen"]>stamp})
+    return result
 
 
 def workspace_roots():
@@ -237,7 +272,8 @@ def project_of(path, root):
     for p in path.parents:
         if p==root.parent:
             break
-        if (p/".git").exists() or (p/"package.json").exists() or (p/"Info.plist").exists() or (p/"server.py").exists():
+        if ((p/".git").exists() or (p/"package.json").exists() or (p/"Info.plist").exists()
+                or (p/"server.py").exists() or (not (p/".openai").is_symlink() and (p/".openai/hosting.json").is_file())):
             return p
     if folder.name.lower() in OUTPUTS | {"charts"} and folder != root:
         return folder.parent
@@ -300,7 +336,7 @@ def walk(root, mode, issues):
             if (mode=="full" and root!=HOME/"Github" or folder==root or depth==1) and (
                     not (package.get("main") or package.get("types")) or (folder/"app").is_dir()):
                 yield folder/"package.json"
-        if (folder/".openai/hosting.json").is_file():
+        if not (folder/".openai").is_symlink() and (folder/".openai/hosting.json").is_file():
             yield folder/".openai/hosting.json"
         for name in sorted(files):
             if name.startswith(".") or not name.lower().endswith((".htm",".html")):
@@ -364,9 +400,63 @@ def html_info(path, root, project):
     return name, "html:" + sha
 
 
+def link_site_copies(records, projects, published):
+    """Link a local entry point only when it identifies one published Site."""
+    pages = {}
+    for record in records:
+        if record["kind"] == "web" and record["target"].startswith(("~/","/")):
+            path = Path(record["target"]).expanduser()
+            pages.setdefault(path.parent,[]).append((path,record))
+    for folder,files in pages.items():
+        if folder != HOME/"Developer":
+            indexes = [(p,r) for p,r in files if p.stem.casefold()=="index"]
+            if len(indexes or files)!=1:
+                continue
+            files = indexes or files
+        for path,record in files:
+            project = Path(record["project"]).expanduser()
+            if folder != project and folder.name not in OUTPUTS and folder != project/"dist/client":
+                continue
+            key = projects.get(project)
+            if not key:
+                # An invalid, conflicting or unrecognised manifest vetoes guessing.
+                manifest = project/".openai/hosting.json"
+                if manifest.parent.is_symlink() or manifest.is_symlink() or manifest.exists():
+                    continue
+                try:
+                    title = title_of(text_head(path)).casefold()
+                except OSError:
+                    continue
+                if not title:
+                    continue
+                # A static export can sit beside a separate project-site checkout.
+                sibling = projects.get(project.parent/(project.name+"-site"))
+                if sibling:
+                    expected = published[sibling]["name"].strip().casefold()
+                    if title in (expected,expected.replace("· 我的","· ")):
+                        key = sibling
+                    else:
+                        continue
+                else:
+                    stem = path.stem if folder==HOME/"Developer" else project.name
+                    slug = re.sub(r"[^a-z0-9]+","-",stem.casefold()).strip("-")
+                    if not slug:
+                        continue
+                    matches = [k for k,site in published.items()
+                               if title == " ".join(site["name"].split()).casefold()
+                               and re.fullmatch(re.escape(slug)+r"(?:-[a-z0-9]{6})?",
+                                                urlsplit(site["url"]).hostname.split(".")[0])]
+                    if len(matches)!=1:
+                        continue
+                    key = matches[0]
+            # Two independent deployments can have byte-identical index files.
+            record["keys"] = [k for k in record["keys"] if not k.startswith("html:")] + ["site:"+key]
+            record["offline"] = True
+
+
 def scan(custom, include_sites=True, local_pages=False):
     warnings, records, processed, projects = [], [], set(), {}
-    published = sites(warnings) if include_sites else {}
+    published = account_sites(sites(warnings),warnings) if include_sites else {}
     locations = {}
     for root, label, mode in roots(custom):
         locations.setdefault((root,mode),set()).add(label)
@@ -384,8 +474,9 @@ def scan(custom, include_sites=True, local_pages=False):
                 project = project_of(path, root)
                 if path.name=="hosting.json":
                     project = path.parent.parent
-                    key = read_json(path,{}).get("project_id")
-                    if key in published:
+                    info = read_json(path,{})
+                    key = info.get("project_id") if isinstance(info,dict) else None
+                    if isinstance(key,str) and key in published:
                         projects[project] = key
                     continue
                 if path.name=="package.json":
@@ -443,6 +534,8 @@ def scan(custom, include_sites=True, local_pages=False):
                                     version=version if kind=="app" else ()))
             except (OSError, ValueError, TypeError, KeyError, AttributeError, plistlib.InvalidFileException):
                 continue
+    if published:
+        link_site_copies(records,projects,published)
     for folder, key in projects.items():
         project = compact(folder)
         entries = [r for r in records if r["project"]==project and r["kind"]=="web"]
@@ -473,26 +566,16 @@ def scan(custom, include_sites=True, local_pages=False):
             stamp = datetime.fromisoformat(site.get("modified")).timestamp()
         records.append(dict(name=site["name"],target=url,kind="web",project=compact(folder) if folder else "",
                             origins=["Codex Sites"],keys=keys,rank=120,modified=stamp,game=False,group=""))
-    # Export directories can be separate checkouts, e.g. name-web and name-web-site.
-    # Require the same parent, project stem and full title before joining a local export.
-    for r in records:
-        if r["kind"] != "web" or not r["project"]:
-            continue
-        folder = Path(r["project"]).expanduser()
-        for linked, key in projects.items():
-            if key and linked.parent == folder.parent and folder.name == linked.name.removesuffix("-site"):
-                local_title = r["name"].strip().casefold()
-                published_title = published[key]["name"].strip().casefold()
-                if local_title in (published_title, published_title.replace("· 我的","· ")):
-                    r["keys"].append("site:"+key)
     # Group first so published sites keep their matching local project and aliases.
     entries = merge(records)
     if not local_pages:
         entries = [entry for entry in entries if not entry["projectOnly"] and
                    (entry["kind"] in ("应用","游戏") or live_url(entry["target"]))]
+        copies = {r["target"] for r in records if r.get("offline")}
         for entry in entries:
             if live_url(entry["target"]):
-                entry["extras"] = [alias for alias in entry["extras"] if live_url(alias["target"])]
+                entry["extras"] = [alias for alias in entry["extras"]
+                                   if live_url(alias["target"]) or alias["target"] in copies]
     return dict(entries=entries, issues=warnings+sorted(errors), scanned=len(records))
 
 
@@ -515,6 +598,12 @@ def merge(records):
         main = members[0]
         keys = sorted({k for r in members for k in r["keys"]})
         extras, seen = [], set()
+        copies = [r for r in members if r.get("offline")]
+        for copy in copies:
+            label = "打开本地副本"
+            if len(copies)>1:
+                label += " · " + copy["target"].removeprefix("~/Developer/")
+            extras.append(dict(name=label,target=copy["target"]))
         for r in members:
             if (r["group"] or r["kind"]=="app") and r!=main and seen.isdisjoint(r["keys"]):
                 extras.append(dict(name=r["name"], target=r["target"]))

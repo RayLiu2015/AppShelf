@@ -31,6 +31,7 @@ struct Discovered: Codable, Equatable {
 
     var date: Date { Date(timeIntervalSince1970:modified) }
     var attribution: String { origins.joined(separator:" · ") }
+    var isPublishedSite: Bool { keys.contains { $0.hasPrefix("site:") } && Target.site(target) != nil }
     var matchingKeys: Set<String> {
         Set(keys + ([target] + extras.map(\.target)).map(DiscoveryIndex.key))
     }
@@ -40,6 +41,11 @@ struct ScanReport: Decodable {
     let entries: [Discovered]
     let issues: [String]
     let scanned: Int
+}
+
+struct SiteSyncReport: Decodable {
+    let count: Int?
+    let error: String?
 }
 
 enum DiscoveryIndex {
@@ -83,15 +89,15 @@ extension Work {
         return try Target.resolve(value)
     }
 
-    mutating func adopt(_ result:Discovered) {
+    mutating func adopt(_ result:Discovered, keepingDetails:Bool = false) {
         let old = discovery
-        let automaticTint = old == nil || (name == old?.name && tint == name.utf8.reduce(0) { ($0 + Int($1)) % 8 })
-        if old == nil || name == old?.name { name = result.name }
-        if old == nil || kind == old?.kind { kind = result.kind }
-        if old == nil || project == old?.project { project = result.project }
+        let automaticTint = !keepingDetails && (old == nil || (name == old?.name && tint == name.utf8.reduce(0) { ($0 + Int($1)) % 8 }))
+        if !keepingDetails && (old == nil || name == old?.name) { name = result.name }
+        if !keepingDetails && (old == nil || kind == old?.kind) { kind = result.kind }
+        if keepingDetails ? project.isEmpty : (old == nil || project == old?.project) { project = result.project }
         if old == nil || target == old?.target {
             target = result.target
-            let custom = extras.filter { !(old?.extras.contains($0) ?? false) }
+            let custom = extras.filter { !(old?.extras.contains($0) ?? false) && Target.canonical($0.target) != Target.canonical(target) }
             let reserved = Set((custom.map(\.target) + [target]).map(Target.canonical))
             extras = custom + result.extras.filter { !reserved.contains(Target.canonical($0.target)) }
         }
@@ -99,6 +105,25 @@ extension Work {
             tint = result.name.utf8.reduce(0) { ($0 + Int($1)) % 8 }
         }
         discovery = result
+    }
+
+    // A local shortcut and a web bookmark can both predate automatic discovery.
+    // Preserve any compatible organisation and keep conflicting edits independent.
+    mutating func mergeCopyDetails(_ copy:Work) -> Bool {
+        guard copy.isLocal, copy.archived == archived else { return false }
+        let attributes: [WritableKeyPath<Work,String>] = [\.group,\.note,\.image,\.glyph,\.project]
+        for key in attributes where !copy[keyPath:key].isEmpty {
+            let current = self[keyPath:key]
+            guard current.isEmpty || current == copy[keyPath:key] else { return false }
+        }
+        if let source = discovery, name == source.name, copy.name != copy.discovery?.name {
+            name = copy.name
+            tint = copy.tint
+        }
+        for key in attributes where self[keyPath:key].isEmpty {
+            self[keyPath:key] = copy[keyPath:key]
+        }
+        return true
     }
 }
 
@@ -138,19 +163,28 @@ extension Library {
             guard ignored.isDisjoint(with:keys) else { continue }
             let index: Int
             let target = DiscoveryIndex.key(entry.target)
-            let candidates = Set(keys.compactMap { byKey[$0] }).subtracting(claimed).subtracting(redundant)
+            let matches = Set(keys.compactMap { byKey[$0] })
+            // An offline-only scan must never replace the online primary.
+            if !entry.isPublishedSite && matches.contains(where:{ items[$0].discovery?.isPublishedSite == true }) { continue }
+            let candidates = matches.subtracting(claimed).subtracting(redundant).filter { i in
+                guard let old = items[i].discovery, old.isPublishedSite else { return true }
+                return old.keys.contains { $0.hasPrefix("site:") && keys.contains($0) }
+            }
             let exact = byKey[target].flatMap { candidates.contains($0) ? $0 : nil }
             if let match = exact ?? candidates.filter({ !primary.contains(DiscoveryIndex.key(items[$0].target)) }).min() {
                 index = match
-                if items[match].discovery != nil {
-                    items[match].adopt(entry)
-                    // Formerly distinct versions may now be represented by one card.
-                    // Only fold intact automatic entries still reachable from that card.
+                let manual = items[match].discovery == nil
+                let linksCopy = entry.isPublishedSite && !entry.extras.isEmpty
+                    && keys.contains(DiscoveryIndex.key(items[match].target))
+                if !manual || linksCopy {
+                    items[match].adopt(entry,keepingDetails:manual)
+                    // Never remove an entry whose links would become unreachable.
                     let aliases = Set(items[match].extras.map { DiscoveryIndex.key($0.target) })
-                    for other in candidates where other != match {
+                    for other in candidates.sorted() where other != match {
                         let duplicate = items[other]
-                        guard duplicate.isUnmodifiedDiscovery, aliases.contains(DiscoveryIndex.key(duplicate.target)),
-                              duplicate.extras.allSatisfy({ aliases.contains(DiscoveryIndex.key($0.target)) }) else { continue }
+                        guard aliases.contains(DiscoveryIndex.key(duplicate.target)),
+                              duplicate.extras.allSatisfy({ aliases.contains(DiscoveryIndex.key($0.target)) }),
+                              duplicate.isUnmodifiedDiscovery || (linksCopy && items[match].mergeCopyDetails(duplicate)) else { continue }
                         items[match].favorite = items[match].favorite || duplicate.favorite
                         if let opened = duplicate.lastOpened, opened > (items[match].lastOpened ?? .distantPast) {
                             items[match].lastOpened = opened
@@ -160,8 +194,9 @@ extension Library {
                 }
             } else {
                 index = items.count
-                var item = Work()
-                item.adopt(entry)
+                let suggestion = entry.isPublishedSite ? suggestions.first { DiscoveryIndex.key($0.target) == target } : nil
+                var item = suggestion ?? Work()
+                item.adopt(entry,keepingDetails:suggestion != nil)
                 items.append(item)
             }
             claimed.insert(index)

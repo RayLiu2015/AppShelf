@@ -8,6 +8,7 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -30,6 +31,7 @@ class TaskTests(unittest.TestCase):
         shutil.copy(ROOT / "Sources/task_bridge.py", self.home)
         self.bin = self.home / ".local/bin"
         self.bin.mkdir(parents=True)
+        (self.bin/"python3.12").symlink_to(sys.executable)
         self.install("agy", '''
 import sys,json
 if "models" in sys.argv:

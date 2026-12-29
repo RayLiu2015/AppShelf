@@ -22,6 +22,11 @@ final class Shelf: ObservableObject {
     @Published var scanning = false
     @Published var scanMessage = ""
     @Published var scanIssues: [String] = []
+    @Published private(set) var syncingSites = false
+    @Published private(set) var siteSyncMessage = ""
+    @Published private(set) var siteSyncError: String?
+    private var lastSiteAttempt = Date.distantPast
+    private var pendingScan = false
     private var lastScan = Date.distantPast
     let file: LibraryFile
     private let discoveryRoot: URL
@@ -43,13 +48,49 @@ final class Shelf: ObservableObject {
     private func updateMissing() {
         missing = Set(library.items.filter { !library.hidesLocalPage($0) && $0.isLocal && (try? $0.resolved($0.target)) == nil }.map(\.id))
     }
+    func syncSites(force:Bool = false) {
+        let options = library.preferences
+        guard file.file == LibraryFile.live.file, damaged == nil, options.sites, !syncingSites,
+              force || (options.enabled && Date().timeIntervalSince(lastSiteAttempt) >= 15*60) else { return }
+        lastSiteAttempt = Date()
+        syncingSites = true
+        siteSyncError = nil
+        Task {
+            defer { syncingSites = false }
+            do {
+                let report:SiteSyncReport = try await TaskBridge.request(["sync-sites"])
+                guard library.preferences.sites else { return }
+                guard let count = report.count, report.error == nil else {
+                    siteSyncError = report.error ?? "未能读取 Sites 清单"
+                    return
+                }
+                let time = Date().formatted(date:.omitted,time:.shortened)
+                siteSyncMessage = "Sites 已同步 \(count) 个网站 · \(time)"
+                if library.preferences.enabled || force { scan(force:true) }
+            } catch {
+                siteSyncError = "未能同步 Sites，请检查 Codex 连接。"
+            }
+        }
+    }
     func scan(force: Bool = false) {
         let options = library.preferences
-        guard file.file == LibraryFile.live.file, damaged == nil, !scanning,
-              force || (options.enabled && Date().timeIntervalSince(lastScan) > 12) else { return }
+        guard file.file == LibraryFile.live.file, damaged == nil else { return }
+        syncSites()
+        if scanning {
+            if force { pendingScan = true }
+            return
+        }
+        guard force || (options.enabled && Date().timeIntervalSince(lastScan) > 12) else { return }
         scanning = true
         Task {
-            defer { scanning = false; lastScan = Date() }
+            defer {
+                scanning = false
+                lastScan = Date()
+                if pendingScan {
+                    pendingScan = false
+                    if library.preferences.enabled { scan(force:true) }
+                }
+            }
             do {
                 let input = try JSONEncoder().encode(options)
                 let report:ScanReport = try await TaskBridge.request(["discover"],input:input)

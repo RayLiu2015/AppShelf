@@ -1,10 +1,17 @@
 #!/bin/sh
 # Finder and the scheduler can have different, minimal search paths.
 set -eu
-for python in /opt/homebrew/bin/python3 /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3 /usr/bin/python3; do
+for python in "$HOME/.local/bin/python3.12" /opt/homebrew/bin/python3 /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3 /usr/bin/python3; do
     if [ -x "$python" ] && "$python" -I -B -c 'import tomllib' 2>/dev/null; then
+        if [ "${1:-}" = "--python-path" ]; then
+            printf '%s\n' "$python"
+            exit 0
+        fi
         if [ "${1:-}" = "discover" ]; then
             exec "$python" -I -B "$(dirname "$0")/discover.py"
+        fi
+        if [ "${1:-}" = "sync-sites" ]; then
+            exec "$python" -I -B "$(dirname "$0")/site_sync.py"
         fi
         exec "$python" -I -B "$(dirname "$0")/task_bridge.py" "$@"
     fi
