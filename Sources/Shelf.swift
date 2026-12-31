@@ -179,7 +179,7 @@ final class Shelf: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
     func forget(_ item:Work) {
-        guard confirm("从应用架移除「\(item.name)」？","只移除入口和打开记录，保留原文件与网页。","移除入口",destructive:true) else { return }
+        guard confirm("从栖匣移除「\(item.name)」？","只移除入口和打开记录，保留原文件与网页。","移除入口",destructive:true) else { return }
         perform { $0.exclude(item) }
         refresh()
     }
@@ -241,7 +241,7 @@ struct WorkMenu:View {
     var item:Work
     var body:some View {
         if shelf.scope == .discover && !shelf.contains(item) {
-            Button("添加到应用架…") { shelf.dialog = .work(item) }
+            Button("添加到栖匣…") { shelf.dialog = .work(item) }
         } else if item.archived {
             Button("恢复到资料库") { shelf.change(item){ $0.archived = false } }
             Button("编辑…") { shelf.dialog = .work(item) }

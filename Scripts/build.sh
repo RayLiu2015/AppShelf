@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "${0:A:h:h}"
 mkdir -p .build/AppIcon.iconset
-app=".build/应用架.app"
+app=".build/栖匣.app"
 mkdir -p "$app/Contents/"{MacOS,Resources}
 export MACOSX_DEPLOYMENT_TARGET=14.0
 swiftc -O Sources/*.swift -o "$app/Contents/MacOS/AppShelf"

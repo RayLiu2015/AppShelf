@@ -289,7 +289,7 @@ def binding(cfg):
         return None
     key = cfg["prompt"].splitlines()[0][len(MARK):]
     path = binding_path(key)
-    require(regular(path), "找不到原任务备份，请先检查应用架的 Tasks 目录。")
+    require(regular(path), "找不到原任务备份，请先检查栖匣的 Tasks 目录。")
     record = json.loads(path.read_bytes())
     require(record.get("provider") in PROVIDERS and valid_model(record.get("model"))
             and isinstance(record.get("prompt"), str) and record["prompt"].strip()

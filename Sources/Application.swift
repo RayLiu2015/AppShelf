@@ -5,7 +5,7 @@ import Darwin
 struct AppShelf: App {
     @StateObject private var shelf = Shelf()
     var body: some Scene {
-        Window("应用架", id:"shelf") {
+        Window("栖匣", id:"shelf") {
             Panel().environmentObject(shelf)
                 .environment(\.websiteIconRefresh,shelf.iconRefresh)
                 .onReceive(Timer.publish(every:90, on:.main, in:.common).autoconnect()) { _ in
@@ -15,7 +15,7 @@ struct AppShelf: App {
                     if shelf.dialog == nil { shelf.refresh() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for:NSWindow.didBecomeMainNotification)) { event in
-                    guard let window = event.object as? NSWindow, window.title == "应用架" else { return }
+                    guard let window = event.object as? NSWindow, window.title == "栖匣" else { return }
                     window.isMovableByWindowBackground = true
                 }
         }

@@ -212,7 +212,7 @@ struct Library: Codable, Equatable {
         let key = Target.canonical(work.target)
         let identity = DiscoveryIndex.key(work.target)
         if let duplicate = items.first(where: { $0.id != work.id && !hidesLocalPage($0) && $0.matchingKeys.contains(identity) }) {
-            throw ShelfError("「\(duplicate.name)」已在\(duplicate.archived ? "归档中，请先恢复" : "应用架中")。")
+            throw ShelfError("「\(duplicate.name)」已在\(duplicate.archived ? "归档中，请先恢复" : "栖匣中")。")
         }
         if url.isFileURL { work.target = shortPath(url) }
         if !work.project.isEmpty {
@@ -278,7 +278,7 @@ struct LibraryFile {
         return value
     }
     func write(_ value: Library, replacing previous: Library) throws {
-        guard try read() == previous else { throw ShelfError("资料库已在别处修改，请重新打开应用架后再试。") }
+        guard try read() == previous else { throw ShelfError("资料库已在别处修改，请重新打开栖匣后再试。") }
         let folder = file.deletingLastPathComponent()
         try fm.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         let encoder = JSONEncoder()

@@ -21,7 +21,7 @@ struct ScheduledItem: Codable, Identifiable, Equatable {
             case "未收到正文":
                 return "未收到最终回复，无法确认完成。请在 Codex 中核查本轮执行记录。"
             case "调用失败":
-                return "请在 Codex 中核查失败原因和已执行的步骤。应用架不会自动重试。"
+                return "请在 Codex 中核查失败原因和已执行的步骤。栖匣不会自动重试。"
             default:
                 return nil
             }
@@ -99,7 +99,7 @@ enum TaskBridge {
     static func request<Response: Decodable & Sendable>(_ arguments:[String], item:ScheduledItem? = nil, input payloadData:Data? = nil) async throws -> Response {
         try await Task.detached(priority:.userInitiated) {
             guard let file = Bundle.main.url(forResource:"task-runner", withExtension:nil) else {
-                throw ShelfError("缺少任务执行工具，请重新构建应用架。")
+                throw ShelfError("缺少任务执行工具，请重新构建栖匣。")
             }
             let process = Process()
             process.executableURL = URL(fileURLWithPath:"/bin/sh")

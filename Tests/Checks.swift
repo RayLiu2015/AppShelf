@@ -111,6 +111,6 @@ struct Checks {
         try rejects("损坏保护") { try file.write(data,replacing:Library()) }
         try fm.removeItem(at:file.file)
         try rejects("主库缺失保护") { _ = try file.read() }
-        print("通过 \(count) 项应用架测试")
+        print("通过 \(count) 项栖匣测试")
     }
 }

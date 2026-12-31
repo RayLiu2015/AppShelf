@@ -10,7 +10,7 @@ from test_site_sync import fake_cli, SITE
 import base64
 import hashlib
 
-app = Path(__file__).resolve().parents[1]/".build/应用架.app/Contents/MacOS/AppShelf"
+app = Path(__file__).resolve().parents[1]/".build/栖匣.app/Contents/MacOS/AppShelf"
 with tempfile.TemporaryDirectory(prefix="appshelf-auto-") as tmp:
     # Match Foundation's spelling of the home path (/var, not /private/var) for discovery keys.
     home = Path(tmp)

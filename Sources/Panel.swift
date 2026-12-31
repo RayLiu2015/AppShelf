@@ -90,7 +90,7 @@ struct NavigationRail: View {
         VStack(alignment:.leading,spacing:0) {
             HStack(spacing:10) {
                 Brand(size:34).shadow(color:Color.skyBlue.opacity(0.25),radius:3,y:2)
-                Text("应用架").font(.system(size:20,weight:.bold))
+                Text("栖匣").font(.system(size:20,weight:.bold))
             }.padding(.horizontal,12).padding(.top,53).padding(.bottom,21)
             ScrollView {
                 VStack(alignment:.leading,spacing:3) {
@@ -291,7 +291,7 @@ struct Panel:View {
             } else {
                 switch shelf.scope {
                 case .favorites: Text("右键点按作品，选择「加入收藏」")
-                case .recent: Text("从应用架打开的作品会出现在这里")
+                case .recent: Text("从栖匣打开的作品会出现在这里")
                 case .archived: Text("归档的作品会出现在这里，原文件留在原处")
                 case .discover: Text("暂时没有发现新作品")
                 case .group: Text("在作品的右键菜单中选择「移到分组」")
@@ -336,7 +336,7 @@ struct Panel:View {
             Text("点按即可恢复。归档和移除入口都不会删除原文件。").foregroundStyle(.secondary).padding(.horizontal,32)
         } else if shelf.scope == .recent && !results.isEmpty {
             HStack {
-                Text("按上次从应用架打开的时间排序").foregroundStyle(.secondary)
+                Text("按上次从栖匣打开的时间排序").foregroundStyle(.secondary)
                 Spacer()
                 Button("清除记录") {
                     if shelf.confirm("清除最近打开记录？","作品与收藏不受影响。","清除",destructive:true) {
@@ -411,7 +411,7 @@ struct Panel:View {
             case .group(let name): GroupSheet(name).environmentObject(shelf)
             }
         }
-        .alert("应用架",isPresented:Binding(get:{ shelf.error != nil },set:{ if !$0 { shelf.error=nil } })) {
+        .alert("栖匣",isPresented:Binding(get:{ shelf.error != nil },set:{ if !$0 { shelf.error=nil } })) {
             Button("知道了"){ shelf.error=nil }
         } message:{ Text(shelf.error ?? "") }
     }
